@@ -14,6 +14,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -310,6 +311,127 @@ void Tune(Options o) {
     std::printf("%s,%d,%d,%d,%s\n", marketName.c_str(), count, steps, accepted, Describe(best).c_str());
 }
 
+// ---- forecast ----
+
+// What the deeds alone say about the rest of the game, once every lot is sold. Build up every complete group and
+// see what each player gains per turn on average. Whoever loses money goes broke, soonest first, and their lots go
+// to the opponent who takes the most rent. If that stops with two or more players left, the game never ends.
+struct Outlook {
+    double worstDrift = 1e9; // the least any player gains per turn, before anyone goes broke
+    bool draw = false;       // does the elimination stop short of a winner?
+    double chance = 0;       // if so, the chance that none of those left goes broke by bad luck
+};
+
+Outlook Forecast(const Game& now, int salary) {
+    Game game = now;
+    Outlook outlook;
+    std::array<double, MaxPlayers> wealth{};
+    for (int i = 0; i < game.count; ++i)
+        wealth[i] = now.worth(i);
+    game.mortgaged.fill(false);
+    for (bool first = true; game.alive > 1; first = false) {
+        std::array<double, MaxPlayers> owed{}, square{}, repairs{};
+        double allOwed = 0, allSquare = 0;
+        for (int g = 0; g < Groups; ++g)
+            for (int k = 0; k < GroupTable[g].size; ++k) {
+                const int sq = GroupTable[g].lots[k], i = game.owner[sq];
+                if (GroupTable[g].house > 0 && game.completes(i, g))
+                    game.houses[sq] = 5, repairs[i] += 1.1;
+            }
+        for (const Group& g : GroupTable)
+            for (int k = 0; k < g.size; ++k) {
+                const int sq = g.lots[k], i = game.owner[sq];
+                const double chance = Landing[sq] * RollsPerTurn, due = game.rent(sq, 7);
+                owed[i] += chance * due, allOwed += chance * due;
+                square[i] += chance * due * due, allSquare += chance * due * due;
+            }
+        int broke = -1, heir = -1;
+        double soonest = 0, chance = 1;
+        for (int i = 0; i < game.count; ++i) {
+            if (game.players[i].out)
+                continue;
+            const double drift = 0.185 * salary - 6.6 - repairs[i] + owed[i] * (game.alive - 1) - (allOwed - owed[i]);
+            const double variance = 2100 + 0.15 * salary * salary + square[i] * (game.alive - 1) + allSquare - square[i];
+            if (first)
+                outlook.worstDrift = std::min(outlook.worstDrift, drift);
+            if (drift > 0)
+                chance *= 1 - std::exp(-2 * drift * wealth[i] / variance);
+            else if (broke < 0 || wealth[i] / -drift < soonest)
+                broke = i, soonest = wealth[i] / -drift;
+        }
+        if (broke < 0) {
+            outlook.draw = true, outlook.chance = chance;
+            break;
+        }
+        for (int i = 0; i < game.count; ++i)
+            if (i != broke && !game.players[i].out && (heir < 0 || owed[i] > owed[heir]))
+                heir = i;
+        game.houses.fill(0);
+        for (int sq = 0; sq < Squares; ++sq)
+            if (game.owner[sq] == broke)
+                game.transfer(sq, heir);
+        wealth[heir] += wealth[broke];
+        game.players[broke].out = true, --game.alive;
+    }
+    return outlook;
+}
+
+void ForecastAll(Options o) {
+    const int count = o.whole("players", 4), games = o.whole("games", 1000), limit = o.whole("limit", 10000);
+    const std::string marketName = o.text("market", "none");
+    const Policy policy = WantPolicy(o.text("base", "buyall"));
+    TradeRules trade;
+    trade.market = WantMarket(marketName);
+    // When to look: once the last lot is sold, or at a given round, as reopening the market each round is slow.
+    const int at = o.whole("at", 0);
+    if (at == 0 && trade.market > Market::Thumb)
+        Fail("with real trading, say at which round to forecast: at=30");
+    Rules rules;
+    rules.salary = o.whole("salary", rules.salary);
+    const std::uint64_t seed = static_cast<std::uint64_t>(o.number("seed", 1));
+
+    struct Line {
+        bool sold = false, group = false, draw = false;
+        Outlook outlook;
+    };
+    std::vector<Line> lines(games);
+    ParallelFor(games, [&](int k) {
+        const std::vector<const Policy*> seats(count, &policy);
+        Game game(seats, rules, Seed(seed, k));
+        if (at > 0)
+            PlayWithTrades(game, trade, at, Seed(seed, k));
+        while (at == 0 && !game.over() && game.unsold > 0 && game.rounds < limit)
+            PlayWithTrades(game, trade, game.rounds + 1, 0);
+        Line& line = lines[k];
+        if (!game.over() && game.unsold == 0) {
+            line.sold = true, line.outlook = Forecast(game, rules.salary);
+            for (int i = 0; i < count; ++i)
+                line.group |= game.sets[i] != 0;
+        }
+        PlayWithTrades(game, trade, limit, ~Seed(seed, k));
+        line.draw = !game.over();
+    });
+
+    int sold = 0, draws = 0, soldDraws = 0, byGroup = 0, byDrift = 0, byCascade = 0, saidDraw = 0;
+    double soft = 0;
+    std::map<int, std::pair<int, int>> bins; // worst drift in steps of $5 -> games, draws
+    for (const Line& l : lines) {
+        draws += l.draw;
+        if (!l.sold)
+            continue;
+        ++sold, soldDraws += l.draw, soft += l.outlook.chance;
+        byGroup += l.draw == !l.group, byDrift += l.draw == (l.outlook.worstDrift > 0);
+        byCascade += l.draw == l.outlook.draw, saidDraw += l.outlook.draw;
+        auto& [n, d] = bins[static_cast<int>(std::floor(std::max(l.outlook.worstDrift, -200.0) / 5))];
+        ++n, d += l.draw;
+    }
+    std::printf("%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,", count, marketName.c_str(), rules.salary, games, sold, draws, soldDraws,
+                byGroup, byDrift, byCascade, saidDraw, soft);
+    for (bool first = true; const auto& [bin, tally] : bins)
+        std::printf("%s%d:%d:%d", std::exchange(first, false) ? "" : "|", bin * 5, tally.first, tally.second);
+    std::printf("\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -326,11 +448,13 @@ int main(int argc, char** argv) {
         Play(options);
     else if (what == "tune")
         Tune(options);
+    else if (what == "forecast")
+        ForecastAll(options);
     else if (what == "header")
         std::printf("%s", PlayHeader);
     else if (what == "strategies")
         for (const Strategy& s : Strategies)
             std::printf("%s,%s\n", s.name.data(), s.about.data());
     else
-        Fail("play, tune, header or strategies");
+        Fail("play, tune, forecast, header or strategies");
 }

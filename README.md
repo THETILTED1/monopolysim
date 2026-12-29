@@ -10,16 +10,16 @@ players: once they trade, almost every game has a winner.**
 
 | Players | No trading | Two-player swaps | Three-way deals too |
 |---|---|---|---|
-| 2 | 12.4% (12.0–12.8) | same | same |
-| 3 | 42.8% (42.2–43.4) | 0.9% (0.5–1.7) | 1% (0–5) |
-| 4 | 62.8% (62.2–63.4) | 17.4% (14.3–21.0) | 8% (4–18) |
-| 5 | 75.1% (74.6–75.6) | 41.0% (36.8–45.4) | 13% (7–24) |
-| 6 | 82.5% (82.0–83.0) | 59.2% (54.8–63.4) | 42% (30–54) |
-| 7 | 86.5% (86.1–87.0) | 72.8% (68.7–76.5) | 58% (46–70) |
-| 8 | 90.0% (89.6–90.4) | 81.4% (77.8–84.6) | 60% (47–71) |
+| 2 | 12.5% (12.2–12.8) | same | same |
+| 3 | 42.8% (42.4–43.2) | 0.9% (0.5–1.7) | 1% (0–5) |
+| 4 | 63.0% (62.6–63.5) | 16.7% (14.5–19.1) | 7% (3–13) |
+| 5 | 75.0% (74.6–75.4) | 40.9% (37.9–44.0) | 20% (14–28) |
+| 6 | 82.2% (81.9–82.6) | 59.3% (56.2–62.3) | 40% (32–49) |
+| 7 | 86.8% (86.5–87.1) | 71.3% (68.4–74.0) | 47% (38–56) |
+| 8 | 90.0% (89.6–90.4) | 77.9% (75.2–80.4) | 53% (44–62) |
 
-Share of games drawn, with 95% intervals, when everybody buys everything they land on. There are at least 25,000, 500 and
-60 games behind each cell. Every other number is in [results/summary.md](results/summary.md).
+Share of games drawn, with 95% intervals, when everybody buys everything they land on. There are at least 25,000, 1,000
+and 120 games behind each cell. Every other number is in [results/summary.md](results/summary.md).
 
 ## Why
 
@@ -30,7 +30,33 @@ Share of games drawn, with 95% intervals, when everybody buys everything they la
   hurts the other, so no deal suits both.
 - **The salary is what keeps drawn games alive.** Without it no game was drawn at any table size,
   tested without trading and with simple swaps. Halved, it brings eight players without trading down from 90% to
-  71%.
+  66%.
+
+## A rule that foretells the draws
+
+Once every lot is sold, who owns what nearly settles whether the game will ever end:
+
+1. Build every complete group up to hotels, and work out what each player gains per turn on average: the salary and
+   the rents they collect, less the rents, taxes and repairs they pay.
+2. If someone loses money, they go broke. Take out whoever goes broke soonest, give their lots to the opponent who
+   charges them the most, and go back to step 1.
+3. If one player is left, the game ends. If two or more are left and all of them gain, it never does.
+
+![Draws foretold by the rule against draws that happened](results/rule.svg)
+
+| At a $200 salary unless noted | Games | Rule is right | Guessing by "does anyone have a group?" |
+|---|---|---|---|
+| No trading, 3–8 players | 28,742 | 98% | 89% |
+| Simple swaps, 3–8 players | 25,507 | 98% | 93% |
+| Real trading, 3–8 players, from round 30 | 816 | 94% | 57% |
+| No trading, 3–8 players, salaries of $0 to $1,000 | 404,739 | 96% | 74% |
+| No trading, 2 players | 2,576 | 85% | 89% |
+
+Nothing in the rule is fitted to the games. It is weakest with two players, the dots farthest
+below the line, where it foretells too many draws:
+fortunes are small when the last lot is sold, and bad luck can still ruin a player who gains on average. It is
+also weaker when the salary is so low that players barely break even. A first version left out step 2; the games above
+were played afterwards, with fresh dice.
 
 ## What counts as a trade
 
@@ -45,8 +71,8 @@ How much trading helps depends on the kind. Selling lots for cash alone still le
 drawn; swapping lots for lots leaves 1%. Three-way deals go beyond what the rulebook describes, but they are
 the only way here to put together a group that three players share.
 
-If a draw is worth nothing, players take bigger risks: all 75 games ended at each table of four or fewer, and at
-eight players 49% (38–60) were drawn instead of 81%.
+If a draw is worth nothing, players take bigger risks: all 150 games ended at each table of four or fewer, and at
+eight players 47% (39–55) were drawn instead of 78%.
 
 ## Is buying everything the best strategy?
 
@@ -67,15 +93,15 @@ they keep when building.
 
 - Buying only the cheap groups, or only the ones people land on most, loses at every table size.
 - Holding back $500 before buying does no better at any table size, and usually worse.
-- With real trading there are only 75 games behind each comparison, enough to show that being picky loses but
+- With real trading there are only 150 games behind each comparison, enough to show that being picky loses but
   not to rank policies that are close.
-- Refusing to trade while everybody else does costs about half of a fair share with four or five players. With
-  more, the difference is within the noise.
+- Refusing to trade while everybody else does costs half of a fair share with four players and about a quarter
+  with five. With more, the difference is close to the noise.
 
 ## How long games last, and who wins
 
-- A game that ends typically takes 40 to 60 rounds. With no trading and eight players, only 10% are over
-  within 200 rounds.
+- Games end fairly early or practically never. Those that end typically take 40 to 60 rounds at every table size;
+  with four or more players who trade, over 90% of the games still going at round 200 never end.
 - Moving first helps. Without trading, the first of three players wins 36% of the games that end, the last 31%.
 - In a drawn game usually nobody has gone bankrupt at all.
 
@@ -92,9 +118,9 @@ here they come to 13.3% (12.8–13.7).
 
 - **"Optimal" here means the best of the policies tried**, not a proven optimum.
 - **The intervals cover chance, not the model.** Changing how carefully players search, how sure they must be and
-  how far they look ahead did not move the draw rate by more than chance would, at 50 games each.
-- **Players judge a deal as if it were the last.** Buyers are a little too hopeful as a result: they expect a 34%
-  share of the win on average and end up with 31%.
+  how far they look ahead did not move the draw rate by more than chance would, at 100 games each.
+- **Players judge a deal as if it were the last.** Buyers are a little too hopeful as a result: they expect a 33%
+  share of the win on average and end up with 30%.
 - **Some deals are never tried**, such as buying one lot now to complete a group later. More trading would
   probably mean fewer draws.
 - **Games stop at 2,000 rounds with trading and 10,000 without.** Playing on to 10,000 with trading did not change
@@ -108,7 +134,8 @@ It needs CMake, Ninja, a C++23 compiler and Python 3.
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ctest --test-dir build
 build/monopolysim play players=4 market=swaps games=100   # one table
-./experiments.py --hours 8                                # everything; stop and restart at will
+./experiments.py --hours 8                                # draws and strategies; stop and restart at will
+./salaries.py                                             # the rule, over many salaries
 ./analyze.py && ./plot.py
 ```
 

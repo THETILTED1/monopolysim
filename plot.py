@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Draws results/draws.svg from results/cells.csv. Standard library only."""
+"""Draws results/draws.svg from results/cells.csv and results/rule.svg from results/salaries.csv. Standard library only."""
+
+import csv
 
 from analyze import PLAYERS, RESULTS, cells, wilson
 
@@ -16,7 +18,7 @@ def y(share):
     return TOP + (1 - share) * (H - TOP - BOTTOM)
 
 
-def main():
+def draws():
     table = cells()
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="system-ui, sans-serif" font-size="13" fill="#666666">',
            f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
@@ -45,5 +47,37 @@ def main():
     (RESULTS / "draws.svg").write_text("\n".join(out) + "\n")
 
 
+def rule():
+    """The draws the rule foretells against those that happened, one dot per market, table size and salary."""
+    side, left, top = 380, 64, 74
+    px, py = lambda v: left + v * side, lambda v: top + (1 - v) * side
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} 520" font-family="system-ui, sans-serif" font-size="13" fill="#666666">',
+           f'<rect width="{W}" height="520" fill="#ffffff"/>',
+           '<text x="16" y="28" font-size="17" font-weight="600" fill="#191919">One rule about who owns what foretells the draws</text>',
+           '<text x="16" y="49">Share of games drawn, for 2 to 8 players and GO salaries of $0 to $1,000</text>']
+    for tick in range(0, 101, 25):
+        v = tick / 100
+        out.append(f'<line x1="{px(0)}" x2="{px(1)}" y1="{py(v)}" y2="{py(v)}" stroke="#e6e6e6"/>')
+        out.append(f'<text x="{left - 10}" y="{py(v) + 4}" text-anchor="end">{tick}%</text>')
+        out.append(f'<text x="{px(v)}" y="{py(0) + 20}" text-anchor="middle">{tick}%</text>')
+    out.append(f'<line x1="{px(0)}" y1="{py(0)}" x2="{px(1)}" y2="{py(1)}" stroke="#9c9c9c" stroke-dasharray="4 4"/>')
+    out.append(f'<text x="{px(0.5)}" y="{py(0) + 42}" text-anchor="middle">Foretold by the rule</text>')
+    out.append(f'<text transform="translate(16 {py(0.5)}) rotate(-90)" text-anchor="middle">Drawn</text>')
+    with open(RESULTS / "salaries.csv") as file:
+        cells = list(csv.DictReader(file))
+    for k, (market, label, color) in enumerate([("none", "No trading", "#257de0"), ("thumb", "Simple swaps", "#00b894"),
+                                                ("swaps", "Real trading", "#f47230")]):
+        for c in cells:
+            if c["market"] == market and int(c["live"]) > 0:
+                x, y = (int(c[name]) / int(c["live"]) for name in ("rule_draws", "live_draws"))
+                out.append(f'<circle cx="{px(x):.1f}" cy="{py(y):.1f}" r="4.5" fill="{color}" stroke="#ffffff" stroke-width="1"/>')
+        out.append(f'<circle cx="{px(1) + 34}" cy="{top + 20 + 24 * k}" r="4.5" fill="{color}"/>')
+        out.append(f'<text x="{px(1) + 46}" y="{top + 24 + 24 * k}" fill="#191919">{label}</text>')
+    out.append(f'<text x="{px(1) + 28}" y="{top + 110}">On the dashed line,</text><text x="{px(1) + 28}" y="{top + 128}">the rule is exactly right.</text>')
+    out.append("</svg>")
+    (RESULTS / "rule.svg").write_text("\n".join(out) + "\n")
+
+
 if __name__ == "__main__":
-    main()
+    draws()
+    rule()
