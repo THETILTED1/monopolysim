@@ -58,7 +58,7 @@ Sample PlayOut(const Game& from, int playouts, const TradeRules& rules, std::uin
     for (int k = 0; k < playouts; ++k) {
         Game game = from;
         game.reseed(Rng{seed + k}.next());
-        const int end = from.rounds + rules.horizon;
+        const int end = from.rounds + rules.horizon + rules.horizon / 300 * from.rounds;
         int seen = -1, looked = from.rounds;
         while (!game.over() && game.rounds < end) {
             if (game.rounds >= looked + 8) {

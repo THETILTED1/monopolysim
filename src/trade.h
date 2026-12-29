@@ -33,8 +33,10 @@ struct TradeRules {
     int screen = 40;        // playouts that thin out the candidate deals
     int confirm = 400;      // fresh playouts for the finalists
     int finalists = 6;
-    int horizon = 3000;     // rounds per playout, after which the survivors split the game. It has to be
-                            // long: cut at 300, a seller who will be ruined last looks like a survivor
+    int horizon = 3000;     // rounds per playout, after which the survivors split the game; a playout from
+                            // round 300 gets twice as many, from round 600 three times, and so on. It has
+                            // to be long: a seller who will be ruined last must not look like a survivor,
+                            // and the more salaries have piled up, the longer ruin takes
     int cashSteps = 4;      // cash offers are multiples of this part of the payer's cash
     double drawValue = 1.0; // what the split is worth: 1 shares the win, 0 makes a draw a loss
     double sigmas = 2.0;    // how sure each party must be that it gains, in standard errors

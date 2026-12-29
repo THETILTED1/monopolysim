@@ -236,7 +236,7 @@ def trading(out, table):
     out.table(["who", *PLAYERS], rows)
 
     out.text("## Do deals turn out as expected?", "Each party's share of the win before a deal, as promised by the playouts, "
-             "and as it turned out.")
+             "and as it turned out. Late deals, struck after round 1000, show whether the playouts look far enough ahead.")
     rows = []
     for experiment, market in (("lengths", "sales"), ("lengths", "swaps"), ("lengths", "bundles"), ("lengths", "threeway"),
                                ("robust:anticipate", "swaps")):
@@ -246,7 +246,7 @@ def trading(out, table):
                 for i in d["parties"]:
                     if i < 0:
                         continue
-                    line = tally["buys" if i in d["to"] else "sells"]
+                    line = tally[("buys" if i in d["to"] else "sells") + (", late" if d["round"] > 1000 else "")]
                     for k, x in enumerate((1, d["before"][i], d["after"][i], d["final"][i])):
                         line[k] += x
         for role, (count, *sums) in sorted(tally.items()):
