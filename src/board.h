@@ -8,7 +8,7 @@
 enum class Kind : std::uint8_t { Nothing, Street, Rail, Utility, Chance, Chest, Tax, GoToJail };
 
 constexpr int Squares = 40, Groups = 10, StreetGroups = 8, Rails = 8, Utilities = 9;
-constexpr int JailSquare = 10, Salary = 200, Fine = 50;
+constexpr int JailSquare = 10, ParkingSquare = 20, Fine = 50;
 
 struct Square {
     std::string_view name;
@@ -68,6 +68,9 @@ struct Group {
     std::array<int, 4> lots{}; // in board order, so the dearest street is last
 };
 
+constexpr std::array<std::string_view, Groups> GroupNames{"brown", "light blue", "pink",      "orange",  "red",
+                                                         "yellow", "green",     "dark blue", "railroads", "utilities"};
+
 constexpr std::array<Group, Groups> GroupTable = [] {
     std::array<Group, Groups> table{};
     for (int sq = 0; sq < Squares; ++sq)
@@ -88,3 +91,11 @@ static_assert(Lots == 28);
 
 constexpr int MortgageValue(int sq) { return Board[sq].price / 2; }
 constexpr int Interest(int sq) { return (MortgageValue(sq) + 9) / 10; } // 10%, rounded up
+
+// How often a roll ends on each square, by simulation over eight million turns, for players who leave jail
+// at once; and how many rolls a turn has on average.
+constexpr std::array<double, Squares> Landing{
+    0.0312, 0.0213, 0.0188, 0.0216, 0.0232, 0.0297, 0.0227, 0.0085, 0.0232, 0.0230, 0.0623, 0.0270, 0.0260, 0.0238,
+    0.0246, 0.0292, 0.0278, 0.0261, 0.0294, 0.0308, 0.0288, 0.0284, 0.0104, 0.0274, 0.0321, 0.0307, 0.0269, 0.0269,
+    0.0281, 0.0258, 0.0000, 0.0267, 0.0264, 0.0237, 0.0251, 0.0242, 0.0084, 0.0218, 0.0218, 0.0263};
+constexpr double RollsPerTurn = 1.187;

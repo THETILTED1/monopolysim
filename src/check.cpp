@@ -62,7 +62,7 @@ void ExpectConsistent(const Game& game, std::uint64_t seed) {
 void CheckBooks(std::uint64_t part) {
     Policy plain, hoarder;
     hoarder.buildCap = 4;
-    hoarder.reserve = 0;
+    hoarder.cushion = 0;
     for (std::uint64_t seed = part; seed < 2000; seed += 4) {
         const int count = 2 + static_cast<int>(seed / 4 % 7);
         std::vector<const Policy*> seats;
@@ -76,18 +76,29 @@ void CheckBooks(std::uint64_t part) {
     }
 }
 
-// In a two-player game one side's gain is the other's loss, so no trade can suit both. Trade() takes that
-// shortcut when a draw is worth exactly a split; a hair less makes it look at every deal and find none.
+// Every market leaves the books in order, house rules included. In a two-player game one side's gain is the
+// other's loss, so no trade can suit both. Trade() takes that shortcut when a draw is worth exactly a split;
+// a hair less makes it look at every deal and find none.
 void CheckTrades(std::uint64_t part) {
     const Policy plain;
-    const TradeRules quick{.screen = 20, .confirm = 100, .finalists = 4, .horizon = 100, .drawValue = 0.9999};
-    for (std::uint64_t seed = part; seed < 40; seed += 4) {
-        const int count = 2 + static_cast<int>(seed / 4 % 4);
+    for (std::uint64_t seed = part; seed < 60; seed += 10) {
+        const int count = 2 + static_cast<int>((seed / 10 + part) % 4);
         const std::vector<const Policy*> seats(count, &plain);
-        Game game(seats, {}, seed);
-        const int struck = PlayWithTrades(game, quick, 60, seed);
-        ExpectConsistent(game, seed);
-        Expect(count > 2 || struck == 0, "two players never trade", seed);
+        Game game(seats, {.jackpot = seed % 8 < 4}, seed);
+        const TradeRules quick{.market = static_cast<Market>(1 + part % 5), .screen = 12, .confirm = 60,
+                               .finalists = 3, .horizon = 60, .drawValue = 0.9999, .anticipate = part >= 5};
+        std::vector<Struck> struck;
+        for (int limit = 5; limit <= 50 && !game.over(); limit += 5) {
+            const std::vector<Struck> more = PlayWithTrades(game, quick, limit, seed + limit);
+            struck.insert(struck.end(), more.begin(), more.end());
+            ExpectConsistent(game, seed);
+        }
+        Expect(count > 2 || quick.market == Market::Thumb || struck.empty(), "two rational players never trade", seed);
+        for (const Struck& s : struck) {
+            Expect(s.deal.pays[0] + s.deal.pays[1] + s.deal.pays[2] == 0, "cash in a deal adds up", seed);
+            for (int i : s.deal.party)
+                Expect(i < 0 || quick.market == Market::Thumb || s.after[i] > s.before[i], "every party gains", seed);
+        }
     }
 }
 
@@ -113,23 +124,29 @@ void CheckDice() {
     Expect(std::abs(100.0 * visits[25] / rolls - 3.06) < 0.05, "B&O Railroad is landed on as often as it should be", 0);
 }
 
-// Playouts stop at settled() and call it a draw. Such games must really go on for good.
-void CheckSettled() {
+// Playouts stop at settled() and call it a draw. Such games must really go on for good, with monopolies on
+// the board or without.
+void CheckSettled(std::uint64_t part) {
     const Policy plain;
-    int settled = 0, decided = 0;
-    for (std::uint64_t seed = 0; seed < 2000; ++seed) {
-        const std::vector<const Policy*> seats(2 + seed % 5, &plain);
+    std::array<int, 2> settled{}, decided{};
+    for (std::uint64_t seed = part; seed < 20000; seed += 4) {
+        const std::vector<const Policy*> seats(2 + seed / 4 % 7, &plain);
         Game game(seats, {}, seed);
-        while (!game.over() && !game.settled() && game.rounds < 300)
-            game.playUntil(game.rounds + 1);
-        if (!game.settled())
+        // Kitchen-table trading puts monopolies on the board.
+        const TradeRules trade{.market = seed % 8 < 4 ? Market::Thumb : Market::None};
+        while (!game.over() && !game.settled() && game.rounds < 1000)
+            PlayWithTrades(game, trade, game.rounds + 8, seed);
+        if (game.over() || !game.settled())
             continue;
-        ++settled;
-        game.playUntil(2000);
-        decided += game.over();
+        const bool monopoly = game.monopoly;
+        ++settled[monopoly];
+        game.playUntil(game.rounds + 5000);
+        decided[monopoly] += game.over();
     }
-    std::printf("%d of %d settled games were decided after all\n", decided, settled);
-    Expect(settled > 500 && decided * 200 < settled, "settled games stay drawn", 0);
+    for (int m : {0, 1}) {
+        std::printf("%s monopolies: %d of %d settled games were decided after all\n", m ? "with" : "without", decided[m], settled[m]);
+        Expect(settled[m] > 50 && decided[m] <= 2 + settled[m] / 100, "settled games stay drawn", 0);
+    }
 }
 
 } // namespace
@@ -142,7 +159,7 @@ int main(int argc, char** argv) {
     else if (what == "trades")
         CheckTrades(part);
     else if (what == "settled")
-        CheckSettled();
+        CheckSettled(part);
     else if (what == "dice")
         CheckDice();
     else

@@ -24,27 +24,38 @@ struct Rng {
 
 // How a player decides. Bids are multiples of the printed price.
 struct Policy {
-    int reserve = 100;        // cash kept back when buying plain lots or building
-    double fear = 0.25;       // plus this share of the worst rent an opponent can charge
+    int reserve = 0;          // cash kept back when buying plain lots
+    int cushion = 100;        // cash kept back when building or lifting mortgages
+    double fear = 0.25;       // or this share of the worst rent an opponent can charge, if that is more
+    bool wary = false;        // keep that share back when buying as well
     double bidPlain = 1.0;    // for a lot that completes nobody's color group
     double bidComplete = 3.0; // for the last lot of my own group
     double bidDeny = 2.0;     // for the last lot of an opponent's group
-    int buildCap = 5;         // 5 builds hotels, 4 sits on the houses
+    std::array<double, Groups> taste{1, 1, 1, 1, 1, 1, 1, 1, 1, 1}; // scales bidPlain, by color group
+    int buildCap = 5;         // 5 builds hotels, 4 sits on the houses, 0 never builds
     bool leverage = true;     // mortgage loose lots to complete, deny or build
+    bool pawnToBuy = false;   // mortgage them for plain lots too
     int jailFear = 300;       // once all is sold, sit in jail if the worst rent reaches this; 0 never pays
 };
 
 struct Rules {
     bool extraRolls = true; // doubles roll again, three in a row go to jail
     bool auctions = true;   // a declined lot goes under the hammer
+    int salary = 200;
+    int startCash = 1500;
+    bool jackpot = false;   // house rule: Free Parking pays out the taxes, fines and card fees so far
 };
 
 struct Player {
-    int cash = 1500;
+    int cash = 0;
     int pos = 0;
     int jail = 0;   // rolls left before the fine is forced, 0 when free
     int passes = 0; // Get Out of Jail Free cards held, one bit per deck
     bool out = false;
+
+    // For the record, not for the rules.
+    int firstSet = -1, firstSetRound = -1; // the first street group completed
+    int outRound = -1, outSquare = -1, outTo = Bank; // when, where and by whom bankrupted
 };
 
 struct Deck {
@@ -65,10 +76,11 @@ public:
     void reseed(std::uint64_t seed); // new dice and card order, for playing on from here
 
     bool over() const { return alive == 1; }
-    bool settled() const; // no lots left, no color group complete, everyone solvent: a draw in all but name
+    bool settled() const; // a draw in all but name: nobody left is ever likely to go broke
     double share(int i) const { return players[i].out ? 0.0 : 1.0 / alive; } // a draw is split
 
     bool completes(int i, int g) const { return held[i][g] == GroupTable[g].size; }
+    int worth(int i) const; // cash, lots and buildings, as they would sell
     int rent(int sq, int dice) const;
     int worstRent(int i) const; // the most one landing could cost player i
 
@@ -89,11 +101,14 @@ public:
     std::array<std::int8_t, MaxPlayers> pawned{}; // mortgaged lots held
     std::array<std::uint8_t, MaxPlayers> sets{};  // complete street groups, one bit each
     int houseStock = 32, hotelStock = 12;
+    int pot = 0; // on Free Parking, under the house rule
     long bankFlow = 0; // net cash the bank has paid out, for the books to balance
     std::array<long, Squares>* visits = nullptr; // where each roll ends up, if anyone is counting
 
 private:
+    void passDice();
     int die() { return rng.below(6) + 1; }
+    void fee(int i, int amount); // to the bank, or to the pot under the house rule
     void receive(int i, int amount) { players[i].cash += amount, bankFlow += amount; }
     void moveBy(int i, int steps);
     void advanceTo(int i, int sq);
@@ -113,10 +128,16 @@ private:
     void setMortgage(int sq, bool on);
     int units(int g) const; // houses on a color group, a hotel counting as five
     bool setUnits(int g, int units);
-    int mortgageLoose(int i, int target); // mortgage lots outside complete groups
+    int mortgageLoose(int i, int target, int last = -1); // mortgage lots outside complete groups, those of group `last` last
     int looseValue(int i) const;
     void raise(int i, int target);
     void bankrupt(int i, int creditor);
+
+    bool roomToBuild(int g) const; // does the bank have the piece the next house on this group needs?
+
+    std::uint32_t board = 1; // bumped whenever a rent somewhere may have changed
+    mutable std::array<std::uint32_t, MaxPlayers> worstBoard{}; // the board worst[i] was worked out for
+    mutable std::array<int, MaxPlayers> worst{};
 
     std::array<const Policy*, MaxPlayers> policy{};
     Rules rules;

@@ -1,13 +1,18 @@
-// The experiments. Each prints CSV on stdout and its progress on stderr.
+// Runs one experiment cell and prints one line of CSV about it; experiments.py strings the cells together.
+#include "strategies.h"
 #include "trade.h"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <string_view>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -27,200 +32,305 @@ void ParallelFor(int n, Body body) {
 
 std::uint64_t Seed(std::uint64_t run, std::uint64_t k) { return Rng{run * 0x2545f4914f6cdd1d + k}.next(); }
 
-// Cornell's players (Friedman et al. 2009): buy what they land on above a $200 reserve or the worst
-// rent, never bid, never trade, one roll a turn.
-constexpr Policy Cornell{.reserve = 200, .fear = 1.0, .bidPlain = 1.0, .bidComplete = 1.0, .bidDeny = 1.0,
-                         .buildCap = 5, .leverage = false, .jailFear = 0};
-constexpr Rules CornellRules{.extraRolls = false, .auctions = false};
+// ---- policies as text: a strategy's name, or its numbers separated by colons ----
 
-// What `tune` settled on. With seven or more it found nothing better than the starting guess.
-constexpr std::array<Policy, MaxPlayers + 1> Tuned{{
-    {}, {}, // nobody plays alone
-    {27, 0.00, 0.86, 4.53, 2.00, 5, true, 300}, // 2 players, 2 improvements
-    {22, 0.25, 1.30, 4.67, 2.00, 5, true, 300}, // 3 players, 2 improvements
-    {31, 0.25, 2.26, 5.00, 2.00, 5, true, 130}, // 4 players, 3 improvements
-    {26, 0.25, 2.22, 2.04, 2.00, 5, true, 466}, // 5 players, 4 improvements
-    {78, 0.25, 1.41, 3.00, 2.00, 5, true, 66}, // 6 players, 2 improvements
-    {100, 0.25, 1.00, 3.00, 2.00, 5, true, 300}, // 7 players, 0 improvements
-    {100, 0.25, 1.00, 3.00, 2.00, 5, true, 300}, // 8 players, 0 improvements
-}};
+std::string Describe(const Policy& p) {
+    char text[256];
+    int n = std::snprintf(text, sizeof text, "%d:%d:%.3f:%.3f:%.3f:%.3f", p.reserve, p.cushion, p.fear, p.bidPlain,
+                          p.bidComplete, p.bidDeny);
+    for (double t : p.taste)
+        n += std::snprintf(text + n, sizeof text - n, ":%.2f", t);
+    std::snprintf(text + n, sizeof text - n, ":%d:%d:%d:%d:%d", p.buildCap, p.leverage, p.pawnToBuy, p.jailFear, p.wary);
+    return text;
+}
 
-struct Outcome {
-    int rounds = 0; // when it ended, or the limit
-    int alive = 0;
-    int trades = 0;
-    bool monopoly = false;
+std::optional<Policy> PolicyNamed(const std::string& name) {
+    for (const Strategy& s : Strategies)
+        if (s.name == name)
+            return s.policy;
+    std::vector<double> v;
+    std::stringstream in(name);
+    for (std::string part; std::getline(in, part, ':');)
+        v.push_back(std::atof(part.c_str()));
+    if (v.size() != 21)
+        return std::nullopt;
+    Policy p{.reserve = static_cast<int>(v[0]), .cushion = static_cast<int>(v[1]), .fear = v[2], .bidPlain = v[3],
+             .bidComplete = v[4], .bidDeny = v[5]};
+    std::copy_n(v.begin() + 6, Groups, p.taste.begin());
+    p.buildCap = static_cast<int>(v[16]), p.leverage = v[17] != 0, p.pawnToBuy = v[18] != 0;
+    p.jailFear = static_cast<int>(v[19]), p.wary = v[20] != 0;
+    return p;
+}
+
+// ---- options ----
+
+struct Options {
+    std::map<std::string, std::string> given;
+
+    std::string text(const std::string& key, const std::string& fallback) {
+        auto it = given.find(key);
+        if (it == given.end())
+            return fallback;
+        std::string value = it->second;
+        given.erase(it);
+        return value;
+    }
+    double number(const std::string& key, double fallback) {
+        const std::string value = text(key, "");
+        return value.empty() ? fallback : std::atof(value.c_str());
+    }
+    int whole(const std::string& key, int fallback) { return static_cast<int>(number(key, fallback)); }
 };
 
-constexpr const char* ReportHeader =
-    "play,players,games,draws,ci95,going_at_100,going_at_500,going_at_1000,nobody_out,monopoly,draws_with_monopoly,trades\n";
-
-void Report(const char* name, int count, const std::vector<Outcome>& games) {
-    const double n = static_cast<double>(games.size());
-    auto part = [&](auto test) { return std::ranges::count_if(games, test) / n; };
-    auto going = [&](int round) { return part([&](const Outcome& g) { return g.alive > 1 || g.rounds > round; }); };
-    const double draws = part([](const Outcome& g) { return g.alive > 1; });
-    const double intact = part([&](const Outcome& g) { return g.alive == count; });
-    const double monopoly = part([](const Outcome& g) { return g.monopoly; });
-    const double both = part([](const Outcome& g) { return g.monopoly && g.alive > 1; });
-    double trades = 0;
-    for (const Outcome& g : games)
-        trades += g.trades / n;
-    std::printf("%s,%d,%.0f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.2f\n", name, count, n, draws,
-                1.96 * std::sqrt(draws * (1 - draws) / n), going(100), going(500), going(1000), intact, monopoly,
-                monopoly > 0 ? both / monopoly : 0.0, trades);
-    std::fflush(stdout);
+[[noreturn]] void Fail(const std::string& why) {
+    std::fprintf(stderr, "monopolysim: %s\n", why.c_str());
+    std::exit(2);
 }
 
-std::vector<Outcome> Play(const Policy& policy, Rules rules, int count, int games, int limit,
-                          const TradeRules* trade = nullptr) {
-    std::vector<Outcome> results(games);
-    const std::vector<const Policy*> seats(count, &policy);
+Policy WantPolicy(const std::string& name) {
+    if (auto p = PolicyNamed(name))
+        return *p;
+    Fail("no strategy called " + name);
+}
+
+Market WantMarket(const std::string& name) {
+    for (std::size_t m = 0; m < MarketNames.size(); ++m)
+        if (MarketNames[m] == name)
+            return static_cast<Market>(m);
+    Fail("no market called " + name);
+}
+
+// `some` of `count` seats, spread out, and moved round one place from game to game.
+unsigned SeatMask(int count, int some, int game) {
+    unsigned mask = 0;
+    for (int t = 0; t < some; ++t)
+        mask |= 1u << (game + t * count / some) % count;
+    return mask;
+}
+
+// ---- play ----
+
+struct Result {
+    int rounds = 0, alive = 0, trades = 0;
+    double rival = 0; // mean share of the win over the rival's seats
+    double won = 0;   // the same, counting a draw as nothing
+    std::string row, deals;
+};
+
+std::string RowOf(const Game& game, int k, unsigned rivals, const std::vector<Struck>& struck) {
+    std::string row = std::to_string(k) + ',' + std::to_string(game.rounds) + ',' + std::to_string(game.alive) + ','
+                    + std::to_string(rivals) + ',' + std::to_string(struck.size()) + ','
+                    + std::to_string(struck.empty() ? -1 : struck.front().round);
+    auto column = [&](auto field) {
+        row += ',';
+        for (int i = 0; i < game.count; ++i)
+            row += (i ? "|" : "") + std::to_string(field(i));
+    };
+    column([&](int i) { return game.players[i].outRound; });
+    column([&](int i) { return game.players[i].outSquare; });
+    column([&](int i) { return game.players[i].outTo; });
+    column([&](int i) { return game.players[i].firstSet; });
+    column([&](int i) { return game.players[i].firstSetRound; });
+    column([&](int i) { return game.worth(i); });
+    return row + '\n';
+}
+
+std::string DealRows(const Game& game, int k, const std::vector<Struck>& struck) {
+    std::string rows;
+    for (const Struck& s : struck) {
+        std::string line = std::to_string(k) + ',' + std::to_string(s.round);
+        auto column = [&](int n, auto field) {
+            line += ',';
+            for (int i = 0; i < n; ++i)
+                line += (i ? "|" : "") + field(i);
+        };
+        auto share = [](float x) {
+            char text[16];
+            std::snprintf(text, sizeof text, "%.4f", x);
+            return std::string(text);
+        };
+        column(3, [&](int p) { return std::to_string(s.deal.party[p]); });
+        column(3, [&](int p) { return std::to_string(s.deal.pays[p]); });
+        column(Groups, [&](int g) { return std::to_string(s.deal.to[g]); });
+        column(game.count, [&](int i) { return share(s.before[i]); });
+        column(game.count, [&](int i) { return share(s.after[i]); });
+        column(game.count, [&](int i) { return share(static_cast<float>(game.share(i))); });
+        rows += line + '\n';
+    }
+    return rows;
+}
+
+void Play(Options o) {
+    const int count = o.whole("players", 4), games = o.whole("games", 1000);
+    if (count < 2 || count > MaxPlayers)
+        Fail("two to eight players");
+    const std::string marketName = o.text("market", "none"), baseName = o.text("base", "buyall");
+    const std::string rivalName = o.text("rival", baseName), out = o.text("out", "");
+    const Policy base = WantPolicy(baseName), rival = WantPolicy(rivalName);
+    const int rivals = o.whole("seats", rivalName == baseName ? 0 : count / 2);
+    const int traders = o.whole("traders", count);
+    TradeRules trade;
+    trade.market = WantMarket(marketName);
+    trade.screen = o.whole("screen", trade.screen);
+    trade.confirm = o.whole("confirm", trade.confirm);
+    trade.horizon = o.whole("horizon", trade.horizon);
+    trade.sigmas = o.number("sigmas", trade.sigmas);
+    trade.cashSteps = o.whole("steps", trade.cashSteps);
+    trade.finalists = o.whole("finalists", trade.finalists);
+    trade.drawValue = o.number("draw", trade.drawValue);
+    trade.anticipate = o.whole("anticipate", 0);
+    const int limit = o.whole("limit", 2000), seed = o.whole("seed", 1);
+    const Rules rules{.extraRolls = o.whole("extra", 1) != 0, .auctions = o.whole("auctions", 1) != 0,
+                      .salary = o.whole("salary", 200), .startCash = o.whole("cash", 1500),
+                      .jackpot = o.whole("jackpot", 0) != 0};
+    const std::string tag = o.text("tag", "");
+    if (!o.given.empty())
+        Fail("unknown option " + o.given.begin()->first);
+
+    std::vector<Result> results(games);
     ParallelFor(games, [&](int k) {
-        Game game(seats, rules, Seed(1, k));
-        int trades = 0;
-        if (trade)
-            trades = PlayWithTrades(game, *trade, limit, Seed(2, k));
-        else
-            game.playUntil(limit);
-        results[k] = {game.rounds, game.alive, trades, game.monopoly};
+        const unsigned challengers = SeatMask(count, rivals, k);
+        std::array<const Policy*, MaxPlayers> seats{};
+        for (int i = 0; i < count; ++i)
+            seats[i] = challengers >> i & 1 ? &rival : &base;
+        Game game(std::span(seats).first(count), rules, Seed(seed, k));
+        TradeRules mine = trade;
+        mine.traders = traders == count ? ~0u : SeatMask(count, traders, k);
+        const std::vector<Struck> struck = PlayWithTrades(game, mine, limit, Seed(1000 + seed, k));
+        Result& r = results[k];
+        r.rounds = game.rounds, r.alive = game.alive, r.trades = static_cast<int>(struck.size());
+        // With only some seats trading, the traders are the ones to watch.
+        const unsigned watched = rivals ? challengers : traders < count ? mine.traders : 0;
+        for (int i = 0; i < count; ++i)
+            if (watched >> i & 1)
+                r.rival += game.share(i) / std::popcount(watched);
+        r.won = game.over() ? r.rival : 0;
+        if (!out.empty()) {
+            r.row = RowOf(game, k, watched, struck);
+            if (trade.market > Market::Thumb)
+                r.deals = DealRows(game, k, struck);
+        }
     });
-    return results;
+
+    if (!out.empty()) {
+        std::ofstream rows(out + ".games.csv"), deals(out + ".deals.csv");
+        rows << "game,rounds,alive,watched,trades,first_trade,out_round,out_square,out_to,first_set,first_set_round,worth\n";
+        deals << "game,round,parties,pays,to,before,after,final\n";
+        for (const Result& r : results)
+            rows << r.row, deals << r.deals;
+    }
+
+    const double n = games;
+    double share = 0, squares = 0, swaps = 0, won = 0;
+    std::vector<int> length;
+    for (const Result& r : results) {
+        share += r.rival / n, squares += r.rival * r.rival / n, swaps += r.trades / n, won += r.won / n;
+        length.push_back(r.alive > 1 ? limit : r.rounds);
+    }
+    std::ranges::sort(length);
+    const double draws = std::ranges::count_if(results, [](const Result& r) { return r.alive > 1; }) / n;
+    const double after100 = std::ranges::count_if(length, [](int r) { return r > 100; }) / n;
+    std::printf("%s,%d,%s,%s,%s,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%d,%d,%.4f,%.3f,%.5f\n", tag.c_str(), count, marketName.c_str(),
+                baseName.c_str(), rivalName.c_str(), rivals, traders, games, draws, 1.96 * std::sqrt(draws * (1 - draws) / n),
+                share, 1.96 * std::sqrt(std::max(0.0, squares - share * share) / n), length[games / 2],
+                length[games * 9 / 10], after100, swaps, won);
 }
+
+constexpr const char* PlayHeader = "tag,players,market,base,rival,rival_seats,traders,games,draws,draws_ci,"
+                                   "watched_share,watched_ci,median_rounds,p90_rounds,after_100,trades,watched_wins\n";
 
 // ---- tuning ----
 
 Policy Mutate(Policy p, Rng& rng) {
-    auto scale = [&](double x) { return x * std::exp(0.6 * (rng.unit() - 0.5) * 2); };
+    auto scale = [&](double x, double most) { return std::clamp(x * std::exp(1.2 * (rng.unit() - 0.5)), 0.05, most); };
     for (int changes = 1 + rng.below(3); changes > 0; --changes)
-        switch (rng.below(8)) {
-        case 0: p.reserve = std::clamp(p.reserve + rng.below(161) - 80, 0, 1000); break;
-        case 1: p.fear = std::clamp(p.fear + 0.5 * (rng.unit() - 0.5), 0.0, 2.0); break;
-        case 2: p.bidPlain = std::clamp(scale(p.bidPlain), 0.3, 5.0); break;
-        case 3: p.bidComplete = std::clamp(scale(p.bidComplete), 0.3, 20.0); break;
-        case 4: p.bidDeny = std::clamp(scale(p.bidDeny), 0.3, 20.0); break;
-        case 5: p.buildCap = 3 + rng.below(3); break;
-        case 6: p.leverage = !p.leverage; break;
-        case 7: p.jailFear = std::clamp(p.jailFear + rng.below(601) - 300, 0, 3000); break;
+        switch (rng.below(13)) {
+        case 0: p.reserve = std::clamp(p.reserve + rng.below(241) - 120, 0, 1500); break;
+        case 1: p.cushion = std::clamp(p.cushion + rng.below(241) - 120, 0, 1500); break;
+        case 2: p.fear = std::clamp(p.fear + 0.5 * (rng.unit() - 0.5), 0.0, 2.0); break;
+        case 3: p.bidPlain = scale(p.bidPlain, 10); break;
+        case 4: p.bidComplete = scale(p.bidComplete, 20); break;
+        case 5: p.bidDeny = scale(p.bidDeny, 20); break;
+        case 6: p.buildCap = 3 + rng.below(3); break;
+        case 7: p.leverage = !p.leverage; break;
+        case 10: p.wary = !p.wary; break;
+        case 8: p.pawnToBuy = !p.pawnToBuy; break;
+        case 9: p.jailFear = rng.below(4) == 0 ? 1 << 20 : std::clamp(p.jailFear % (1 << 20) + rng.below(601) - 300, 0, 3000); break;
+        default: {
+            double& t = p.taste[rng.below(Groups)];
+            t = rng.below(5) == 0 ? 0 : scale(std::max(t, 0.3), 5);
+        }
         }
     return p;
 }
 
-// How much more than its fair share a challenger wins against a table of incumbents, in standard errors.
-double Edge(const Policy& challenger, const Policy& incumbent, int count, int games, std::uint64_t run, double* mean = nullptr) {
+// How many standard errors above the fair share the challengers finish with half the seats.
+double Edge(const Policy& challenger, const Policy& incumbent, int count, int games, Market market, std::uint64_t run) {
     std::vector<double> share(games);
     ParallelFor(games, [&](int k) {
-        std::vector<const Policy*> seats(count, &incumbent);
-        seats[k % count] = &challenger;
-        Game game(seats, {}, Seed(run, k));
-        game.playUntil(500);
-        share[k] = game.share(k % count) - 1.0 / count;
+        const unsigned mask = SeatMask(count, count / 2, k);
+        std::array<const Policy*, MaxPlayers> seats{};
+        for (int i = 0; i < count; ++i)
+            seats[i] = mask >> i & 1 ? &challenger : &incumbent;
+        Game game(std::span(seats).first(count), {}, Seed(run, k));
+        PlayWithTrades(game, {.market = market}, 500, Seed(run + 1, k));
+        for (int i = 0; i < count; ++i)
+            share[k] += mask >> i & 1 ? game.share(i) : 0.0;
+        share[k] -= static_cast<double>(count / 2) / count;
     });
     double sum = 0, squares = 0;
     for (double s : share)
         sum += s, squares += s * s;
-    const double m = sum / games;
-    if (mean)
-        *mean = m;
-    return m / std::sqrt((squares / games - m * m) / games);
+    const double mean = sum / games;
+    return mean / std::sqrt((squares / games - mean * mean) / games + 1e-12);
 }
 
-void Print(const Policy& p) {
-    std::printf("{%d, %.2f, %.2f, %.2f, %.2f, %d, %s, %d}", p.reserve, p.fear, p.bidPlain, p.bidComplete, p.bidDeny,
-                p.buildCap, p.leverage ? "true" : "false", p.jailFear);
-}
-
-// Hill climbing by self-play: a mutant that beats a table of incumbents twice takes their place.
-void Tune(int count, int steps, int games) {
-    Policy best{};
-    Rng rng{static_cast<std::uint64_t>(count)};
+// Hill climbing by self-play: a mutant that beats a table of incumbents three times over, on ever more
+// games, takes their place.
+void Tune(Options o) {
+    const int count = o.whole("players", 4), steps = o.whole("steps", 300), games = o.whole("games", 3000);
+    const std::string marketName = o.text("market", "none");
+    const Market market = WantMarket(marketName);
+    Policy best = WantPolicy(o.text("base", "buyall"));
+    const int start = o.whole("seed", 1);
+    if (!o.given.empty())
+        Fail("unknown option " + o.given.begin()->first);
+    Rng rng{static_cast<std::uint64_t>(count * 1000 + start)};
     int accepted = 0;
     for (int step = 0; step < steps; ++step) {
         const Policy next = Mutate(best, rng);
-        double mean = 0;
-        if (Edge(next, best, count, games, 100 + 2 * step) > 2 && Edge(next, best, count, 4 * games, 101 + 2 * step, &mean) > 3) {
+        const std::uint64_t run = 10000 + 10 * static_cast<std::uint64_t>(step);
+        if (Edge(next, best, count, games, market, run) > 1.5 && Edge(next, best, count, 4 * games, market, run + 2) > 2
+            && Edge(next, best, count, 12 * games, market, run + 4) > 3) {
             best = next;
+            std::fprintf(stderr, "%s n=%d step %d: %s\n", marketName.c_str(), count, step, Describe(best).c_str());
             ++accepted;
-            std::fprintf(stderr, "n=%d step %d: +%.2f%%\n", count, step, 100 * mean);
         }
     }
-    std::printf("    ");
-    Print(best);
-    std::printf(", // %d players, %d improvements\n", count, accepted);
-    std::fflush(stdout);
-}
-
-// `traders` seats trade among themselves and the rest refuse every deal. If refusing were best, the
-// traders would do no better than the fair share.
-void Holdouts(int count, int traders, int games, TradeRules rules) {
-    std::vector<double> share(games);
-    std::vector<char> drawn(games);
-    const std::vector<const Policy*> seats(count, &Tuned[count]);
-    ParallelFor(games, [&](int k) {
-        Game game(seats, {}, Seed(1, k));
-        TradeRules mine = rules;
-        mine.traders = 0;
-        for (int t = 0; t < traders; ++t)
-            mine.traders |= 1u << (k + t * (count / traders)) % count;
-        PlayWithTrades(game, mine, 2000, Seed(2, k));
-        for (int i = 0; i < count; ++i)
-            if (mine.traders >> i & 1)
-                share[k] += game.share(i) / traders;
-        drawn[k] = !game.over();
-    });
-    double sum = 0, squares = 0;
-    for (double s : share)
-        sum += s, squares += s * s;
-    const double mean = sum / games, ci = 1.96 * std::sqrt((squares / games - mean * mean) / games);
-    std::printf("%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f\n", count, traders, games, 1.0 / count, mean, ci,
-                traders < count ? (1 - traders * mean) / (count - traders) : NAN,
-                std::ranges::count(drawn, 1) / static_cast<double>(games));
-    std::fflush(stdout);
-}
-
-int Usage() {
-    std::fprintf(stderr, "usage: monopolysim cornell [games]\n"
-                         "       monopolysim tune    [steps] [games] [players]\n"
-                         "       monopolysim hold    [games]          no trades, two to eight players\n"
-                         "       monopolysim trade   [games] [draw value] [players]\n"
-                         "       monopolysim holdout [games] [players]  only some seats will trade\n");
-    return 2;
+    std::printf("%s,%d,%d,%d,%s\n", marketName.c_str(), count, steps, accepted, Describe(best).c_str());
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    const std::string_view what = argc > 1 ? argv[1] : "";
-    auto arg = [&](int k, double fallback) { return argc > k ? std::atof(argv[k]) : fallback; };
-    if (what == "cornell") {
-        std::printf(ReportHeader);
-        for (int n = 2; n <= MaxPlayers; ++n)
-            Report("cornell", n, Play(Cornell, CornellRules, n, static_cast<int>(arg(2, 20000)), 10000));
-    } else if (what == "tune") {
-        for (int n = 2; n <= MaxPlayers; ++n)
-            if (arg(4, n) == n)
-                Tune(n, static_cast<int>(arg(2, 300)), static_cast<int>(arg(3, 4000)));
-    } else if (what == "hold") {
-        std::printf(ReportHeader);
-        for (int n = 2; n <= MaxPlayers; ++n)
-            Report("hold", n, Play(Tuned[n], {}, n, static_cast<int>(arg(2, 20000)), 10000));
-    } else if (what == "trade") {
-        std::printf(ReportHeader);
-        TradeRules trade;
-        trade.drawValue = arg(3, 1);
-        for (int n = 2; n <= MaxPlayers; ++n)
-            if (arg(4, n) == n)
-                Report(trade.drawValue == 1 ? "trade" : "trade-win-only", n,
-                       Play(Tuned[n], {}, n, static_cast<int>(arg(2, 200)), 2000, &trade));
-    } else if (what == "holdout") {
-        std::printf("players,traders,games,fair,trader_share,ci95,holdout_share,draws\n");
-        for (int n = 3; n <= MaxPlayers; ++n)
-            if (arg(3, n) == n) {
-                Holdouts(n, 2, static_cast<int>(arg(2, 200)), {});
-                if (n > 3)
-                    Holdouts(n, n - 1, static_cast<int>(arg(2, 200)), {});
-            }
-    } else {
-        return Usage();
+    const std::string what = argc > 1 ? argv[1] : "";
+    Options options;
+    for (int k = 2; k < argc; ++k) {
+        const std::string arg = argv[k];
+        const std::size_t eq = arg.find('=');
+        if (eq == std::string::npos)
+            Fail("options look like name=value, not " + arg);
+        options.given[arg.substr(0, eq)] = arg.substr(eq + 1);
     }
+    if (what == "play")
+        Play(options);
+    else if (what == "tune")
+        Tune(options);
+    else if (what == "header")
+        std::printf("%s", PlayHeader);
+    else if (what == "strategies")
+        for (const Strategy& s : Strategies)
+            std::printf("%s,%s\n", s.name.data(), s.about.data());
+    else
+        Fail("play, tune, header or strategies");
 }

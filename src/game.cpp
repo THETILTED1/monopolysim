@@ -27,6 +27,8 @@ Game::Game(std::span<const Policy* const> seats, Rules rules, std::uint64_t seed
     : count(static_cast<int>(seats.size())), alive(count), rules(rules), rng(seed) {
     std::ranges::copy(seats, policy.begin());
     owner.fill(Bank);
+    for (int i = 0; i < count; ++i)
+        players[i].cash = rules.startCash;
     std::iota(chance.cards.begin(), chance.cards.end(), 0);
     std::iota(chest.cards.begin(), chest.cards.end(), 0);
     chance.shuffle(rng);
@@ -46,19 +48,63 @@ void Game::playUntil(int limit) {
         playTurn();
 }
 
+// Treats each player's cash as a random walk, as Friedman et al. do: with a drift d and a variance v per
+// turn, both read off the board as it stands, cash c ever runs out with probability exp(-2dc/v).
 bool Game::settled() const {
     if (unsold > 0)
         return false;
+    bool monopolies = false;
+    for (int i = 0; i < count; ++i) {
+        if (!players[i].out && players[i].cash < 1000)
+            return false;
+        monopolies |= sets[i] != 0;
+    }
+    if (!monopolies)
+        return true;
+    // The board has to be as it will stand: nothing left to redeem, or to build while the bank has houses.
     for (int i = 0; i < count; ++i) {
         if (players[i].out)
             continue;
-        if (players[i].cash < 1000 || sets[i])
+        if (pawned[i])
+            return false;
+        for (unsigned rest = sets[i]; rest; rest &= rest - 1)
+            if (houses[GroupTable[std::countr_zero(rest)].lots[0]] < policy[i]->buildCap && roomToBuild(std::countr_zero(rest)))
+                return false;
+    }
+
+    std::array<double, MaxPlayers> owed{}, square{}, repairs{};
+    double allOwed = 0, allSquare = 0;
+    for (const Group& g : GroupTable)
+        for (int k = 0; k < g.size; ++k) {
+            const int sq = g.lots[k], i = owner[sq];
+            const double chance = Landing[sq] * RollsPerTurn, due = mortgaged[sq] ? 0 : rent(sq, 7);
+            owed[i] += chance * due, allOwed += chance * due;
+            square[i] += chance * due * due, allSquare += chance * due * due;
+            repairs[i] += houses[sq] == 5 ? 1.1 : 0.36 * houses[sq]; // the two repair cards, per turn
+        }
+    for (int i = 0; i < count; ++i) {
+        if (players[i].out)
+            continue;
+        // A turn passes Go 0.206 times and pays $6.60 in taxes and cards, net. Less a tenth, for time in jail.
+        const double bank = 0.185 * rules.salary - 6.6 - repairs[i];
+        const double drift = bank + owed[i] * (alive - 1) - (allOwed - owed[i]);
+        const double variance = 2100 + 0.15 * rules.salary * rules.salary + square[i] * (alive - 1) + allSquare - square[i];
+        if (drift <= 0 || 2 * drift * players[i].cash < 7 * variance)
             return false;
     }
     return true;
 }
 
+void Game::passDice() {
+    do {
+        current = (current + 1) % count;
+        rounds += current == 0;
+    } while (players[current].out);
+}
+
 void Game::playTurn() {
+    if (players[current].out) // a trade since the last turn may have broken the player next to move
+        passDice();
     const int i = current;
     Player& p = players[i];
     for (int roll = 1;; ++roll) {
@@ -68,7 +114,7 @@ void Game::playTurn() {
                 p.passes &= ~(fromChance ? ChancePass : ChestPass);
                 (fromChance ? chance : chest).putBack(Pass);
             } else {
-                pay(i, Fine, Bank);
+                fee(i, Fine);
             }
             p.jail = 0;
         }
@@ -79,7 +125,7 @@ void Game::playTurn() {
             if (a == b) {
                 p.jail = 0;
             } else if (--p.jail == 0) {
-                pay(i, Fine, Bank);
+                fee(i, Fine);
                 if (p.out)
                     break;
             } else {
@@ -97,15 +143,12 @@ void Game::playTurn() {
         land(i, a + b);
         if (visits)
             ++(*visits)[p.pos];
-        if (p.out || p.jail || !again)
+        if (p.out || over() || p.jail || !again)
             break;
     }
     if (!p.out && !over())
         manage(i);
-    do {
-        current = (current + 1) % count;
-        rounds += current == 0;
-    } while (players[current].out);
+    passDice();
 }
 
 void Game::moveBy(int i, int steps) {
@@ -113,7 +156,7 @@ void Game::moveBy(int i, int steps) {
     p.pos += steps;
     if (p.pos >= Squares) {
         p.pos -= Squares;
-        receive(i, Salary);
+        receive(i, rules.salary);
     }
 }
 
@@ -148,9 +191,12 @@ void Game::land(int i, int dice, int factor) {
         break;
     case Kind::Chance: drawChance(i, dice); break;
     case Kind::Chest: drawChest(i); break;
-    case Kind::Tax: pay(i, Board[sq].price, Bank); break;
+    case Kind::Tax: fee(i, Board[sq].price); break;
     case Kind::GoToJail: sendToJail(i); break;
-    case Kind::Nothing: break;
+    case Kind::Nothing:
+        if (sq == ParkingSquare && pot > 0)
+            receive(i, pot), pot = 0;
+        break;
     }
 }
 
@@ -177,7 +223,7 @@ void Game::drawChance(int i, int dice) {
     case 10: sendToJail(i); break;
     case 11: receive(i, 50); break;
     case 12: receive(i, 150); break;
-    case 13: pay(i, 15, Bank); break;
+    case 13: fee(i, 15); break;
     case 14: repairs(i, 25, 100); break;
     case 15: // chairman of the board
         for (int j = 0; j < count && !p.out; ++j)
@@ -200,12 +246,12 @@ void Game::drawChest(int i) {
     case 8: receive(i, 25); break;
     case 9: receive(i, 20); break;
     case 10: receive(i, 10); break;
-    case 11: pay(i, 100, Bank); break;
+    case 11: fee(i, 100); break;
     case 12:
-    case 13: pay(i, 50, Bank); break;
+    case 13: fee(i, 50); break;
     case 14: repairs(i, 40, 115); break;
     case 15: // birthday
-        for (int j = 0; j < count; ++j)
+        for (int j = 0; j < count && !players[i].out; ++j)
             if (j != i && !players[j].out)
                 pay(j, 10, i);
         break;
@@ -217,7 +263,7 @@ void Game::repairs(int i, int perHouse, int perHotel) {
     for (int sq = 0; sq < Squares; ++sq)
         if (owner[sq] == i)
             due += houses[sq] == 5 ? perHotel : houses[sq] * perHouse;
-    pay(i, due, Bank);
+    fee(i, due);
 }
 
 // ---- rent ----
@@ -233,12 +279,15 @@ int Game::rent(int sq, int dice) const {
 }
 
 int Game::worstRent(int i) const {
-    int worst = 0;
+    if (worstBoard[i] == board)
+        return worst[i];
+    int most = 0;
     for (const Group& g : GroupTable)
         for (int k = 0; k < g.size; ++k)
             if (int sq = g.lots[k]; owner[sq] != Bank && owner[sq] != i && !mortgaged[sq])
-                worst = std::max(worst, rent(sq, 7));
-    return worst;
+                most = std::max(most, rent(sq, 7));
+    worstBoard[i] = board;
+    return worst[i] = most;
 }
 
 // ---- buying ----
@@ -249,6 +298,10 @@ void Game::tally(int i, int sq, int by) {
     pawned[i] += by * mortgaged[sq];
     if (g < StreetGroups)
         sets[i] = static_cast<std::uint8_t>((sets[i] & ~(1 << g)) | completes(i, g) << g);
+    if (sets[i] && players[i].firstSet < 0) {
+        players[i].firstSet = std::countr_zero(sets[i]);
+        players[i].firstSetRound = rounds;
+    }
     monopoly |= sets[i] != 0;
 }
 
@@ -259,27 +312,27 @@ void Game::transfer(int sq, int to) {
         tally(to, sq, 1);
     unsold += (to == Bank) - (owner[sq] == Bank);
     owner[sq] = static_cast<std::int8_t>(to);
-    ++deals;
+    ++deals, ++board;
 }
 
 int Game::limit(int i, int sq) const {
     const Policy& me = *policy[i];
     const int g = Board[sq].group, last = GroupTable[g].size - 1;
-    double bid = me.bidPlain;
+    double bid = me.bidPlain * me.taste[g];
+    bool urgent = false;
     if (g < StreetGroups) {
         if (held[i][g] == last)
-            bid = me.bidComplete;
+            bid = me.bidComplete, urgent = true;
         else
             for (int j = 0; j < count; ++j)
                 if (held[j][g] == last)
-                    bid = me.bidDeny;
+                    bid = std::max(bid, me.bidDeny), urgent = true;
     }
-    const bool urgent = bid != me.bidPlain && me.leverage;
     int funds = players[i].cash;
-    if (urgent)
+    if (urgent ? me.leverage : me.pawnToBuy)
         funds += looseValue(i);
-    else
-        funds -= me.reserve + static_cast<int>(me.fear * worstRent(i));
+    if (!urgent)
+        funds -= std::max(me.reserve, me.wary ? static_cast<int>(me.fear * worstRent(i)) : 0);
     return std::min(static_cast<int>(bid * Board[sq].price), funds);
 }
 
@@ -313,7 +366,7 @@ void Game::auction(int sq) {
 
 void Game::buy(int i, int sq, int price) {
     if (players[i].cash < price)
-        mortgageLoose(i, price);
+        mortgageLoose(i, price, Board[sq].group);
     pay(i, price, Bank);
     transfer(sq, i);
 }
@@ -321,6 +374,7 @@ void Game::buy(int i, int sq, int price) {
 // ---- building ----
 
 void Game::setMortgage(int sq, bool on) {
+    ++board;
     pawned[owner[sq]] += on - mortgaged[sq];
     mortgaged[sq] = on;
 }
@@ -347,9 +401,14 @@ bool Game::setUnits(int g, int units) {
         return false;
     for (int k = 0; k < group.size; ++k)
         houses[group.lots[k]] = static_cast<std::int8_t>(level[k]);
+    ++board;
     houseStock = freeHouses - needHouses;
     hotelStock = freeHotels - needHotels;
     return true;
+}
+
+bool Game::roomToBuild(int g) const {
+    return units(g) / GroupTable[g].size < 4 ? houseStock > 0 : hotelStock > 0;
 }
 
 void Game::manage(int i) {
@@ -357,11 +416,11 @@ void Game::manage(int i) {
     Player& p = players[i];
     bool open = pawned[i]; // is there anything to spend money on?
     for (unsigned rest = sets[i]; rest && !open; rest &= rest - 1)
-        open = houses[GroupTable[std::countr_zero(rest)].lots[0]] < me.buildCap;
+        open = houses[GroupTable[std::countr_zero(rest)].lots[0]] < me.buildCap && roomToBuild(std::countr_zero(rest));
     if (!open)
         return;
 
-    const int keep = me.reserve + static_cast<int>(me.fear * worstRent(i));
+    const int keep = std::max(me.cushion, static_cast<int>(me.fear * worstRent(i)));
     auto redeem = [&](int sq) {
         const int cost = MortgageValue(sq) + Interest(sq);
         if (p.cash - cost < keep)
@@ -433,11 +492,12 @@ int Game::looseValue(int i) const {
     return value;
 }
 
-int Game::mortgageLoose(int i, int target) {
+int Game::mortgageLoose(int i, int target, int last) {
     // Utilities, then streets from the cheapest, then railroads.
     constexpr std::array<int, Groups> order{Utilities, 0, 1, 2, 3, 4, 5, 6, 7, Rails};
-    for (int g : order) {
-        if (g < StreetGroups && completes(i, g))
+    for (int turn = 0; turn <= Groups; ++turn) {
+        const int g = turn < Groups ? order[turn] : last;
+        if (g < 0 || (g == last && turn < Groups) || (g < StreetGroups && completes(i, g)))
             continue;
         for (int k = 0; k < GroupTable[g].size && players[i].cash < target; ++k)
             if (int sq = GroupTable[g].lots[k]; owner[sq] == i && !mortgaged[sq]) {
@@ -487,6 +547,23 @@ void Game::raise(int i, int target) {
     }
 }
 
+void Game::fee(int i, int amount) {
+    pay(i, amount, Bank);
+    if (rules.jackpot && !players[i].out)
+        pot += amount;
+}
+
+int Game::worth(int i) const {
+    int total = players[i].cash + looseValue(i);
+    for (int g = 0; g < StreetGroups; ++g)
+        if (completes(i, g)) {
+            total += units(g) * GroupTable[g].house / 2;
+            for (int k = 0; k < GroupTable[g].size; ++k)
+                total += mortgaged[GroupTable[g].lots[k]] ? 0 : MortgageValue(GroupTable[g].lots[k]);
+        }
+    return total;
+}
+
 void Game::pay(int from, int amount, int to) {
     Player& p = players[from];
     if (p.cash < amount)
@@ -506,6 +583,9 @@ void Game::bankrupt(int i, int creditor) {
     // raise() has already sold every building and mortgaged every lot.
     Player& p = players[i];
     p.out = true;
+    p.outRound = rounds;
+    p.outSquare = players[current].pos;
+    p.outTo = creditor;
     --alive;
     if (creditor == Bank) {
         bankFlow -= p.cash;
