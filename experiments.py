@@ -3,9 +3,10 @@
 
     ./experiments.py [--hours 8] [--plan]
 
-Each pass plays every cell once with fresh seeds, so stopping early costs precision evenly instead of
-leaving questions unanswered. Results are appended to results/cells.csv as they come, one line per cell
-and pass; run it again to carry on where it stopped.
+Each pass plays every cell once with fresh seeds. The first pass plays the cells that take a second
+before the slow ones with real trading, and those one question at a time, so it can be stopped at any
+moment; later passes only add precision, slow cells first. Results are appended to results/cells.csv as
+they come, one line per cell and pass; run it again to carry on where it stopped.
 """
 
 import argparse
@@ -74,9 +75,6 @@ def plan(tuned):
                 rival = tuned[name[6:], n] if name.startswith("tuned-") else name
                 add(f"half:{name}", 25000, players=n, market=market, rival=rival, limit=1000)
                 add(f"lone:{name}", 25000, players=n, market=market, rival=rival, seats=1, limit=1000)
-        for name in ["tuned-thumb", "keep200", "keep500", "hot", "cheap", "nopawn", "four", "bid150"]:
-            rival = tuned["thumb", n] if name == "tuned-thumb" else name
-            add(f"half:{name}", 75, players=n, market="swaps", rival=rival)
 
     # Which strategy, once everybody plays it, does not lose to a lone player trying another?
     field = ["buyall", "pawnall", "keep200", "keep500", "hot", "cheap", "sniper", "bid150", "tuned"]
@@ -98,6 +96,12 @@ def plan(tuned):
     # What if a draw is worth nothing?
     for n in PLAYERS:
         add("win-only", 75, players=n, market="swaps", draw=0)
+
+    # Does a strategy beat a table that buys everything when everybody trades?
+    for name in ["tuned-thumb", "keep200", "keep500", "hot", "cheap", "nopawn", "four", "bid150"]:
+        for n in PLAYERS:
+            rival = tuned["thumb", n] if name == "tuned-thumb" else name
+            add(f"half:{name}", 75, players=n, market="swaps", rival=rival)
 
     # Do the answers depend on how the trading is modelled?
     models = {"anticipate": {"anticipate": 1}, "heavy": {"confirm": 1600, "finalists": 12}, "fine-cash": {"steps": 12},
@@ -147,7 +151,7 @@ def main():
         print(f"{'all':24s} {sum(c for c, _ in cost.values()):5d} cells {sum(t for _, t in cost.values()) / 60:7.1f} min a pass, {PASSES} passes")
         return
 
-    deadline = time.time() + args.hours * 3600
+    deadline = time.monotonic() + args.hours * 3600  # does not run while the computer sleeps
     RAW.mkdir(parents=True, exist_ok=True)
     cells = plan(tune())
     header = sh("header").strip()
@@ -159,12 +163,14 @@ def main():
         CELLS.write_text("pass,experiment," + header.split(",", 1)[1] + ",seconds\n")
     slowdown = 1.0  # how this machine compares with the cost table, learned as we go
     for number in range(1, PASSES + 1):
-        for experiment, games, options in cells:
+        skipped = 0
+        for experiment, games, options in sorted(cells, key=lambda c: (c[2]["market"] in CHEAP) == (number > 1)):
             key = str(number), experiment, str(options["players"]), options["market"]
             if key in done:
                 continue
-            if time.time() + slowdown * seconds(games, options) > deadline:
-                continue  # something shorter may still fit
+            if time.monotonic() + slowdown * seconds(games, options) > deadline:
+                skipped += 1  # something shorter may still fit
+                continue
             keep = (experiment == "lengths" and (number == 1 or options["market"] not in CHEAP)) or experiment.startswith("robust")
             extra = [f"out={RAW / '-'.join([experiment.replace(':', '-'), options['market'], str(options['players']), str(number)])}"] if keep else []
             start = time.time()
@@ -178,7 +184,7 @@ def main():
                 row = next(csv.DictReader(io.StringIO(header + "\n" + line)))
                 print(f"{time.strftime('%H:%M')} pass {number} {experiment:22s} {options['market']:8s} n={options['players']} "
                       f"draws {float(row['draws']):.3f} share {float(row['watched_share']):.3f} ({took:.0f}s, x{slowdown:.2f})", flush=True)
-        print(f"{time.strftime('%H:%M')} pass {number} complete", flush=True)
+        print(f"{time.strftime('%H:%M')} pass {number} {f'out of time, {skipped} cells left' if skipped else 'complete'}", flush=True)
 
 
 if __name__ == "__main__":
