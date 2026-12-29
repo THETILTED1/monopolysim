@@ -18,7 +18,7 @@ players: once they trade, almost every game has a winner.**
 | 7 | 86.5% (86.1–87.0) | 72.8% (68.7–76.5) | 58% (46–70) |
 | 8 | 90.0% (89.6–90.4) | 81.4% (77.8–84.6) | 60% (47–71) |
 
-Share of games drawn, with 95% intervals, when everybody buys everything they land on. There are 25,000, 500 and
+Share of games drawn, with 95% intervals, when everybody buys everything they land on. There are at least 25,000, 500 and
 60 games behind each cell. Every other number is in [results/summary.md](results/summary.md).
 
 ## Why
