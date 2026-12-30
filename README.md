@@ -26,11 +26,11 @@ and 120 games behind each cell. Every other number is in [results/summary.md](re
 - **It takes a color group to ruin anyone.** Without one, rents are smaller than the $200 for passing Go, and
   everybody gets richer forever. The more players, the more thinly the lots are spread, and the fewer groups
   anyone completes.
-- **Trading puts groups together, so it ends games.** With two players it changes nothing: whatever helps one
-  hurts the other, so no deal suits both.
+- **Trading puts groups together, so it ends games.** With two players it changes nothing, as long as a draw counts
+  as half a win for both: whatever helps one then hurts the other, so no deal suits both.
 - **The salary is what keeps drawn games alive.** Without it no game was drawn at any table size,
   tested without trading and with simple swaps. Halved, it brings eight players without trading down from 90% to
-  66%.
+  65%.
 
 ## A rule that foretells the draws
 
@@ -40,7 +40,7 @@ Once every lot is sold, who owns what nearly settles whether the game will ever 
    the rents they collect, less the rents, taxes and repairs they pay.
 2. If someone loses money, they go broke. Take out whoever goes broke soonest, give their lots to the opponent who
    charges them the most, and go back to step 1.
-3. If one player is left, the game ends. If two or more are left and all of them gain, it never does.
+3. If one player is left, the game ends. If two or more are left and all of them gain, it most likely never does.
 
 ![Draws foretold by the rule against draws that happened](results/rule.svg)
 
@@ -141,6 +141,18 @@ build/monopolysim play players=4 market=swaps games=100   # one table
 
 ## Earlier work
 
-Friedman, Henderson, Byuen and Gutiérrez Gallardo,
-[Estimating the Probability that the Game of Monopoly Never Ends](https://www.informs-sim.org/wsc09papers/036.pdf),
-Winter Simulation Conference 2009. Rules: [Hasbro's 1997 booklet](https://www.hasbro.com/common/instruct/monins.pdf).
+- Lehman and Walker, *1000 Ways to Win Monopoly Games* (1975),
+  [Appendix D](https://www.jeffreylehman.com/pdf_files_collection/1000-ways-appendices.pdf), already say that a game is
+  drawn when the salary leaves every player with money coming in.
+- Friedman, Henderson, Byuen and Gutiérrez Gallardo,
+  [Estimating the Probability that the Game of Monopoly Never Ends](https://www.informs-sim.org/wsc09papers/036.pdf),
+  Winter Simulation Conference 2009, work out what each of two players gains per turn, and how often such a game never ends.
+- Sammul (University of Edinburgh, 2018) finds that trading takes four-player games from about 52% unfinished to none.
+- [landlord-sim](https://github.com/nichtlegacy/landlord-sim/blob/main/docs/validation.md) (2026) has 63.3% of
+  four-player games unfinished without trading, close to the 63.0% here, and none with it.
+- Perfect Play's video (2026) has "roughly one game in six" at four players who make every swap that completes a group for
+  both, close to the 17% here.
+
+So how far trading cuts draws depends on what players agree to. Where it leaves none, they trade by a rule of thumb.
+
+Rules: [Hasbro's 1997 booklet](https://www.hasbro.com/common/instruct/monins.pdf).
