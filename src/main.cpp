@@ -432,6 +432,111 @@ void ForecastAll(Options o) {
     std::printf("\n");
 }
 
+// ---- for the theory: the board, positions to forecast from, and what players gain per turn in frozen ones ----
+
+void PrintBoard() {
+    for (int sq = 0; sq < Squares; ++sq)
+        if (const Square& s = Board[sq]; s.group >= 0) {
+            std::printf("%d,%d,%s,%d", sq, s.group, GroupNames[s.group].data(), s.price);
+            for (int r : s.rent)
+                std::printf(",%d", r);
+            std::printf("\n");
+        }
+}
+
+std::string OwnersOf(const Game& game) {
+    std::string text;
+    for (const Group& g : GroupTable)
+        for (int k = 0; k < g.size; ++k)
+            text += static_cast<char>('0' + game.owner[g.lots[k]]);
+    return text;
+}
+
+// One line per game still going once the last lot is sold (or at round `at`): the owners of the lots, group by
+// group, each player's cash and worth, and then, with everybody's worth multiplied by `scale` and trading by the
+// rules of the market `then`, how it went on.
+void Positions(Options o) {
+    const int count = o.whole("players", 4), games = o.whole("games", 1000), limit = o.whole("limit", 5000);
+    const int at = o.whole("at", 0);
+    const double scale = o.number("scale", 1);
+    const Policy policy = WantPolicy(o.text("base", "buyall"));
+    TradeRules trade;
+    const std::string marketName = o.text("market", "none");
+    trade.market = WantMarket(marketName);
+    TradeRules then = trade;
+    then.market = WantMarket(o.text("then", marketName));
+    Rules rules;
+    rules.salary = o.whole("salary", rules.salary);
+    const std::uint64_t seed = static_cast<std::uint64_t>(o.number("seed", 1));
+    std::vector<std::string> lines(games);
+    ParallelFor(games, [&](int k) {
+        const std::vector<const Policy*> seats(count, &policy);
+        Game game(seats, rules, Seed(seed, k));
+        if (at > 0)
+            PlayWithTrades(game, trade, at, Seed(seed, k));
+        while (at == 0 && !game.over() && game.unsold > 0 && game.rounds < limit)
+            PlayWithTrades(game, trade, game.rounds + 1, 0);
+        if (game.over() || game.unsold > 0)
+            return;
+        std::string line = std::to_string(count) + ';' + std::to_string(rules.salary) + ';' + OwnersOf(game);
+        auto column = [&](auto field) {
+            line += ';';
+            for (int i = 0; i < count; ++i)
+                line += (i ? "," : "") + std::to_string(field(i));
+        };
+        column([&](int i) { return game.players[i].out ? -1 : game.players[i].cash; });
+        column([&](int i) { return static_cast<int>(scale * game.worth(i)); });
+        for (int i = 0; i < count; ++i)
+            if (!game.players[i].out)
+                game.players[i].cash += static_cast<int>((scale - 1) * game.worth(i));
+        PlayWithTrades(game, then, limit, ~Seed(seed, k));
+        column([&](int i) { return game.players[i].outRound; });
+        column([&](int i) { return game.players[i].outTo; });
+        lines[k] = line + '\n';
+    });
+    for (const std::string& line : lines)
+        std::printf("%s", line.c_str());
+}
+
+// What players gain per turn with the lots dealt out at random, a third of the groups whole, and cash no object:
+// the owners, the buildings on each lot, and each player's gain.
+void Gains(Options o) {
+    const int games = o.whole("games", 400), rounds = o.whole("rounds", 60000);
+    const Policy policy = WantPolicy("buyall");
+    std::vector<std::string> lines(games);
+    ParallelFor(games, [&](int k) {
+        const int count = 2 + k % (MaxPlayers - 1);
+        Rng rng{Seed(77, k)};
+        Rules rules;
+        rules.salary = k % 2 ? 200 : 100;
+        const std::vector<const Policy*> seats(count, &policy);
+        Game game(seats, rules, rng.next());
+        for (const Group& g : GroupTable) {
+            const int one = rng.below(count);
+            const bool whole = rng.below(3) == 0;
+            for (int j = 0; j < g.size; ++j)
+                game.transfer(g.lots[j], whole ? one : rng.below(count));
+        }
+        for (int i = 0; i < count; ++i)
+            game.players[i].cash = 400'000'000;
+        game.playUntil(60); // build, and settle in
+        std::array<int, MaxPlayers> before{};
+        for (int i = 0; i < count; ++i)
+            before[i] = game.players[i].cash;
+        const int from = game.rounds;
+        game.playUntil(from + rounds);
+        std::string line = std::to_string(count) + ';' + std::to_string(rules.salary) + ';' + OwnersOf(game) + ';';
+        for (const Group& g : GroupTable)
+            for (int j = 0; j < g.size; ++j)
+                line += static_cast<char>('0' + game.houses[g.lots[j]]);
+        for (int i = 0; i < count; ++i)
+            line += (i ? ',' : ';') + std::to_string((game.players[i].cash - before[i]) / static_cast<double>(game.rounds - from));
+        lines[k] = line + '\n';
+    });
+    for (const std::string& line : lines)
+        std::printf("%s", line.c_str());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -450,11 +555,17 @@ int main(int argc, char** argv) {
         Tune(options);
     else if (what == "forecast")
         ForecastAll(options);
+    else if (what == "positions")
+        Positions(options);
+    else if (what == "gains")
+        Gains(options);
+    else if (what == "board")
+        PrintBoard();
     else if (what == "header")
         std::printf("%s", PlayHeader);
     else if (what == "strategies")
         for (const Strategy& s : Strategies)
             std::printf("%s,%s\n", s.name.data(), s.about.data());
     else
-        Fail("play, tune, forecast, header or strategies");
+        Fail("play, tune, forecast, positions, gains, board, header or strategies");
 }
